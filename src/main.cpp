@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: MPL-2.0
+/* Voice AI probe: the first milestone. It subscribes to the steering wheel's
+ * MOST messages (FBlock 15) and logs them so the voice button's function code
+ * can be found on the bench. It also loops the car's microphone back to the
+ * speakers, which proves the mic and audio paths before any AI is added.
+ * Nothing runs before main(); C++11, no exceptions, no RTTI. */
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <GLES2/gl2.h>
+
+#include "nbt/app/audio_pcm.hpp"
+#include "nbt/app/back_gesture.hpp"
+#include "nbt/app/clock.hpp"
+#include "nbt/app/lifecycle.hpp"
+#include "nbt/app/log.hpp"
+#include "nbt/app/video.hpp"
+#include "nbt/controller/input.hpp"
+#include "nbt/frontend/overlay.hpp"
+#include "nbt/mic/input.hpp"
+#include "nbt/most_wire.h"
+
+namespace {
+
+const uint32_t kFrameMs = 16;
+const int kPanelWidth = 1280, kPanelHeight = 480;
+const size_t kRingSamples = 32768u;  // 2 s of 16 kHz mono, power of two
+const size_t kRingMask = kRingSamples - 1u;
+
+struct MonoRing {
+  int16_t data[kRingSamples];
+  volatile size_t head;
+  volatile size_t tail;
+};
+
+struct Input {
+  nbt::app::BackGesture back;
+  nbt::app::AudioPcm audio;
+  MonoRing ring;
+  nbt::mic::Input mic;
+  uint64_t now;
+  unsigned watch_fkt;
+  unsigned seen_fkt;
+  unsigned audio_rate;
+  int most_fd;
+};
+
+void ring_write(MonoRing* ring, const int16_t* samples, size_t count) {
+  for (size_t i = 0; i < count; ++i) {
+    if (ring->head - ring->tail >= kRingSamples) break;
+    ring->data[ring->head & kRingMask] = samples[i];
+    ++ring->head;
+  }
+}
+
+int16_t ring_at(const MonoRing* ring, size_t index) { return ring->data[index & kRingMask]; }
+
+void on_mic(void* context, const int16_t* samples, size_t count, unsigned rate) {
+  Input* in = static_cast<Input*>(context);
+  if (rate == 16000) ring_write(&in->ring, samples, count);
+}
+
+/* The mixer asks for frames at its own rate; resample from the mic's 16 kHz
+ * with linear interpolation. Missing samples are silence. */
+void render_audio(void* context, int16_t* out_lr, int frames) {
+  Input* in = static_cast<Input*>(context);
+  if (frames <= 0) return;
+  if (in->audio_rate == 0) {
+    memset(out_lr, 0, static_cast<size_t>(frames) * 2 * sizeof(int16_t));
+    return;
+  }
+  const size_t available = in->ring.head - in->ring.tail;
+  const size_t need =
+      static_cast<size_t>(frames) * 16000u / static_cast<size_t>(in->audio_rate);
+  if (available < need) {
+    memset(out_lr, 0, static_cast<size_t>(frames) * 2 * sizeof(int16_t));
+    return;
+  }
+  for (int i = 0; i < frames; ++i) {
+    const size_t whole = static_cast<size_t>(i) * need / static_cast<size_t>(frames);
+    const size_t frac_n = (static_cast<size_t>(i) * need) % static_cast<size_t>(frames);
+    const int32_t a = ring_at(&in->ring, in->ring.tail + whole);
+    const int32_t b = ring_at(&in->ring, in->ring.tail + whole + 1);
+    const int32_t value = a + ((b - a) * static_cast<int32_t>(frac_n) / frames);
+    out_lr[2 * i] = static_cast<int16_t>(value);
+    out_lr[2 * i + 1] = static_cast<int16_t>(value);
+  }
+  in->ring.tail += need;
+}
+
+void on_controller(void* context, const nbt_controller_wire_state& state,
+                   const nbt::controller::Event& event) {
+  Input* in = static_cast<Input*>(context);
+  (void)event;
+  in->back.update((state.keys & NBT_CONTROLLER_BACK) != 0, in->now);
+}
+
+void apply_settings(const nbt::app::Lifecycle& lifecycle, Input* in) {
+  nbt::app::log_set_debug(!strcmp(lifecycle.settings().get("debug_log", "off"), "on"));
+  const char* watch = lifecycle.settings().get("watch_fkt", "off");
+  in->watch_fkt = !strcmp(watch, "off") ? 0u
+                                        : static_cast<unsigned>(strtoul(watch, NULL, 16));
+}
+
+void log_most(Input* in, const uint8_t* data, size_t length) {
+  nbt_most_wire_message message;
+  if (nbt_most_wire_decode_message(data, length, &message) != 0) return;
+  if (message.fblock != 0x15) return;  // steering wheel buttons
+  in->seen_fkt = message.fkt;
+  char bytes[96];
+  bytes[0] = '\0';
+  const size_t show = message.length < 16 ? message.length : 16;
+  for (size_t i = 0; i < show; ++i) {
+    char pair[4];
+    snprintf(pair, sizeof(pair), "%02X", message.data[i]);
+    strncat(bytes, pair, sizeof(bytes) - strlen(bytes) - 1);
+  }
+  const bool watched = in->watch_fkt != 0 && message.fkt == in->watch_fkt;
+  nbt::app::log_info("%s KEY inst=%02X fkt=%03X op=%u len=%u data=%s",
+                     watched ? "MATCH" : "MOST", message.inst, message.fkt, message.op,
+                     static_cast<unsigned>(message.length), bytes);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  nbt::app::log_init("voice-ai");
+  nbt::app::Lifecycle lifecycle;
+  const int started = lifecycle.init(argc, argv);
+  if (started != 0) return started;
+  nbt::app::log_install_crash_handlers();
+
+  Input in;
+  in.ring.head = 0;
+  in.ring.tail = 0;
+  in.now = 0;
+  in.watch_fkt = 0;
+  in.seen_fkt = 0;
+  in.audio_rate = 0;
+  in.most_fd = -1;
+  apply_settings(lifecycle, &in);
+
+  const bool user = lifecycle.is_user_mode();
+  nbt::app::VideoEgl video;
+  nbt::frontend::Overlay overlay;
+  if (user) {
+    const nbt::app::VideoConfig window = {"Voice AI", kPanelWidth, kPanelHeight};
+    if (!video.init(lifecycle.surface_id(), &window) || !overlay.init()) {
+      nbt::app::log_info("no window: the car will not show it");
+      return 1;
+    }
+  }
+  const int width = user ? video.window_width() : kPanelWidth;
+  const int height = user ? video.window_height() : kPanelHeight;
+
+  if (user && lifecycle.mic_fd() >= 0) {
+    if (!nbt::mic::Input::request(lifecycle.mic_fd(), true)) {
+      nbt::app::log_info("microphone request failed");
+    }
+  }
+  if (user) {
+    in.audio_rate = 16000;
+    if (!in.audio.open(16000, render_audio, &in, true)) {
+      nbt::app::log_info("no audio device (desktop builds are expected to say this)");
+    } else {
+      in.audio_rate = static_cast<unsigned>(in.audio.sample_rate());
+    }
+  }
+  const char* most = getenv("NBT_MOST_FD");
+  if (user && lifecycle.has_cap("most") && most != NULL) in.most_fd = atoi(most);
+
+  nbt::app::log_info("ready, %dx%d, caps %s", width, height, lifecycle.bridge_caps());
+  if (!lifecycle.send_ready()) return 1;
+
+  nbt::controller::Input controller;
+  uint8_t record[NBT_MOST_WIRE_RECORD_MAX];
+  while (!lifecycle.stopping()) {
+    const uint64_t now = nbt::app::monotonic_ms();
+    in.now = now;
+    if (lifecycle.controller_fd() >= 0) {
+      controller.poll(lifecycle.controller_fd(), &on_controller, &in);
+    }
+    if (in.back.poll(now) == nbt::app::BackGesture::kLongHold) {
+      nbt::app::log_info("BACK held: closing");
+      lifecycle.request_stop();
+    }
+
+    struct pollfd fds[2];
+    nfds_t used = 0;
+    if (in.most_fd >= 0) {
+      fds[used].fd = in.most_fd;
+      fds[used].events = POLLIN;
+      fds[used].revents = 0;
+      ++used;
+    }
+    const int mic_fd = user ? lifecycle.mic_fd() : -1;
+    if (mic_fd >= 0) {
+      fds[used].fd = mic_fd;
+      fds[used].events = POLLIN;
+      fds[used].revents = 0;
+      ++used;
+    }
+    if (used > 0 && poll(fds, used, 0) > 0) {
+      for (nfds_t i = 0; i < used; ++i) {
+        if (!(fds[i].revents & POLLIN)) continue;
+        if (fds[i].fd == in.most_fd) {
+          const ssize_t got = recv(in.most_fd, record, sizeof(record), 0);
+          if (got > 0 &&
+              nbt_most_wire_type(record, static_cast<size_t>(got)) == NBT_MOST_WIRE_MESSAGE) {
+            log_most(&in, record, static_cast<size_t>(got));
+          }
+        } else if (fds[i].fd == mic_fd && !in.mic.poll(mic_fd, on_mic, &in)) {
+          nbt::app::log_info("microphone link lost: reason=%u", in.mic.reason());
+        }
+      }
+    }
+
+    nbt::app::HostEvent event;
+    while (user && video.poll_event(&event)) {
+      const bool escape = event.type == nbt::app::HostEvent::kKeyDown &&
+                          event.key == nbt::app::kHostKeyEscape;
+      if (escape || event.type == nbt::app::HostEvent::kClose) lifecycle.request_stop();
+    }
+
+    bool changed = false;
+    char status[24];
+    if (in.seen_fkt != 0) {
+      snprintf(status, sizeof(status), "KEY %03X", in.seen_fkt);
+    } else {
+      snprintf(status, sizeof(status), "IDLE");
+    }
+    lifecycle.tick(now, status, &changed);
+    if (changed) apply_settings(lifecycle, &in);
+    (void)lifecycle.consume_show_requested();
+
+    if (user) {
+      glViewport(0, 0, width, height);
+      glClearColor(0.05f, 0.07f, 0.09f, 1.0f);
+      glClear(GL_COLOR_BUFFER_BIT);
+      const int scale = nbt::frontend::Overlay::scale_for(height) * 2;
+      overlay.begin(width, height);
+      char label[32];
+      snprintf(label, sizeof(label), "last FKT %03X", in.seen_fkt);
+      overlay.text((width - nbt::frontend::Overlay::text_width(label, scale)) / 2,
+                   (height - nbt::frontend::Overlay::kGlyph * scale) / 2, scale, label,
+                   0xffffffffu);
+      overlay.end();
+      video.swap();
+    }
+    const uint64_t spent = nbt::app::monotonic_ms() - now;
+    usleep(static_cast<useconds_t>((spent < kFrameMs ? kFrameMs - spent : 1) * 1000));
+  }
+
+  if (user && lifecycle.mic_fd() >= 0) nbt::mic::Input::request(lifecycle.mic_fd(), false);
+  in.audio.close();
+  overlay.shutdown();
+  video.shutdown();
+  lifecycle.close_fds();
+  return 0;
+}
