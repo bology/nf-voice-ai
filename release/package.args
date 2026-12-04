@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: MPL-2.0
+# Voice AI for NBT Manager. Native form: no runner, so the bridge version is
+# the provider's, not the module's 1.7. `mic` needs bridge 1.16 and `show` or
+# `hold`; `most` needs a signed rx policy; both are native-capable.
+--app
+voice-ai
+--compat
+nbt_6.5_armv7
+--bridge
+1.19
+--bridge-uses
+show,most,mic
+--bridge-optional
+status,live-settings,hold,controller
+# Steering wheel buttons are FBlock 15; NBT-AAD already subscribes rx:15.*.*.
+--bridge-most
+rx:15.*.*
+# Settings: key|Label|default|choices, at most 12.
+--setting
+debug_log|Debug log|off|off,on
+--setting
+watch_fkt|Watch function|off|off,c01,c02,c03,c05,c06
+# What the phone app shows before an install.
+--property
+Licence|MPL-2.0
+--text
+Voice AI: press the steering wheel voice button to talk.
+--text=
+--text
+Source, licences and notices: https://github.com/NBTFoundry/nf-voice-ai
