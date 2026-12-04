@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: MPL-2.0
+# Signed package from a vMAJOR.MINOR.PATCH tag: NBT Manager's application release
+# workflow builds the payload on a plain runner with the NBT toolchain release the
+# SDK pins, signs it with the apps key (this repository's "release" environment,
+# secret APPS_SIGNING_KEY, after approval; with your own key instead, add
+# public-key: release/developer-public.pem under with:, README "Your own key")
+# and publishes voice-ai-X.Y.Z.nbt. The tag
+# gives the version and the sequence; release/package.args describes the package;
+# release/sdk.ref names the NBTFoundry/sdk commit it builds against (ci.yml reads
+# the same file).
+#
+# The last two lines follow the Makefile's FORM:
+#   module  make -j"$(nproc)" module                build/nbt-voice-ai.so
+#   guest   make -j"$(nproc)" guest                 build/nbt-voice-ai.guest
+#   native  make -j"$(nproc)" native native-check   build/nbt-voice-ai-native
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  pins:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      sdk: ${{ steps.read.outputs.sdk }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          sparse-checkout: release/sdk.ref
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - id: read
+        run: |
+          sdk="$(cat release/sdk.ref)"
+          [[ "$sdk" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::release/sdk.ref is not a commit"; exit 1; }
+          echo "sdk=$sdk" >>"$GITHUB_OUTPUT"
+
+  release:
+    needs: pins
+    uses: NBTFoundry/manager/.github/workflows/app-release.yml@0bb69b7c324426dc00aba68cd486169841d57eb3 # manager 0.8.0: build image with sys/un.h
+    permissions:
+      contents: write
+      packages: read
+    # The apps key is an environment secret; a called workflow sees it only so.
+    secrets: inherit
+    with:
+      sdk-ref: ${{ needs.pins.outputs.sdk }}
+      build: make -j"$(nproc)" module
+      payload: build/nbt-voice-ai.so
