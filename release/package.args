@@ -19,7 +19,7 @@ rx:15.*.*
 --setting
 debug_log|Debug log|off|off,on
 --setting
-watch_fkt|Watch function|off|off,c01,c02,c03,c05,c06
+watch_fkt|Watch function|512|512,off,c01,c02,c03,c05
 # What the phone app shows before an install.
 --property
 Licence|MPL-2.0
