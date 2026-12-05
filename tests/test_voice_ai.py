@@ -31,9 +31,9 @@ def controller_state(sequence, keys=0, rotation=0):
 
 
 def mic_frame(samples, sequence=1, rate=16000):
-    """One car-microphone datagram: the 12-byte header of mic_wire.h, then
-    mono S16LE samples at 16 kHz."""
-    return (struct.pack("<BBHHI", 1, 0, rate, len(samples), sequence) +
+    """One car-microphone datagram: the 12-byte header of mic_wire.cpp
+    ('M', version, on, reason, rate, samples, sequence), then S16LE mono."""
+    return (struct.pack("<BBBBHHI", 0x4D, 1, 1, 0, rate, len(samples), sequence) +
             struct.pack("<%dh" % len(samples), *samples))
 
 
