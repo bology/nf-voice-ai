@@ -20,31 +20,76 @@ of BMW AG.
 
 ## What it does
 
-Long-press the steering-wheel voice button (about 0.75 s), speak, then
-release. The app records the car's microphone and answers with a short spoken
-Chinese phrase through the manager's voice prompts; the answer also appears on
-the screen and in the app log. Short presses stay with iDrive's own voice
-control.
+Both milestones start with a long press (about 0.75 s) of the steering-wheel
+voice button. Short presses stay with iDrive's own voice control. Neither
+milestone uses speech recognition, a network connection, an account or an API
+key: all speech is pre-generated PCM played through `nbt::app::MixPrompts`.
+On a desktop without a mixer the answer is on the screen and in the log only.
 
-**This milestone has no speech recognition.** Which phrase plays is chosen
-from how much was said (silence asks you to repeat). It is an offline,
-end-to-end check of the button, microphone, mixer and screen: no network, no
-account and no API key are involved. Understanding what was said and talking
-to a real assistant is the next milestone.
+### `status` (default) — a read-only car status report
+
+This is the ID6 analogue of an ID7/MGU assistant's `query_vehicle_status`.
+A fixed, **signed** allow-list of six iDrive `car-data` properties is read;
+each value is parsed strictly for a number, and that number is spoken digit by
+digit from pre-generated Chinese clips and shown on the screen.
+
+| Spoken | `car-data` property | JSON field | Unit |
+| --- | --- | --- | --- |
+| total odometer | `driving.odometer` | `odometer` | km |
+| remaining range | `sensors.fuel` | `fuel.range` | km |
+| outside temperature | `sensors.temperatureExterior` | `temperatureExterior` | °C |
+| cabin temperature | `sensors.temperatureInterior` | `temperatureInterior` | °C |
+| climate setpoint | `climate.driverSettings` | `driverSettings.desiredTemperature` | °C |
+| current speed | `driving.speedActual` | `speedActual` | km/h |
+
+**Grounded by construction.** Only a number the car actually published is
+spoken. A missing property file, a missing JSON field or a non-numeric value
+is reported as "no data" — never guessed, never filled in from another field.
+If the `car-data` capability was not granted at install time, the app says so
+instead of inventing values. `nbt::app::CarData` has a read API only, and the
+signed package declares no MOST tx, no diagnostics control and no SOME/IP
+write, so the app **cannot** change climate, lights or seats.
+
+### `answer` — the offline phrase demo
+
+Long-press, speak, release: the car microphone is recorded and one of four
+short spoken Chinese phrases is chosen from how much was said (silence asks
+you to repeat). It is an offline, end-to-end check of button, microphone,
+mixer and screen. **There is no speech recognition**: understanding what was
+said and talking to a real assistant is the next milestone.
+
+### Modes
 
 `Mode` in the app's settings:
 
 | Mode | Behaviour |
 | --- | --- |
-| `answer` (default) | the round trip above |
+| `status` (default) | the read-only spoken car status report above |
+| `answer` | the offline phrase demo above |
 | `loopback` | the car microphone plays straight to the speakers |
 | `probe` | only logs MOST button messages |
 
-The four phrases are generated once by `tools/gen_answers.py` with Microsoft
-Edge online neural TTS, then embedded as 16 kHz PCM for this project's own
-private, non-commercial use. The car plays them through `nbt::app::MixPrompts`
-(no extra capability); on a desktop without a mixer, the answer is on the
-screen and in the log instead.
+### How this relates to ID7 / MGU
+
+ID7/MGU assistants (the community `bmw-voice`, `M-Copilot`, and BMW's own
+generative-AI assistant) run as rooted OAP JavaScript apps with an internet
+uplink, an LLM, ASR/TTS and SOME/IP car control. **None of that code runs on
+ID6/NBT Evo**: this is a signed NBTFoundry `.nbt` **native C++** app. What is
+carried over is the architecture, not the implementation.
+
+| ID7 assistant | ID6 / this app |
+| --- | --- |
+| fixed tool allow-list, anti-hallucination rules | fixed signed `--bridge-cds` allow-list, strict number parsing |
+| `query_vehicle_status` | `nbt::app::CarData` read-only query |
+| LLM + ASR + TTS over the internet | pre-generated PCM clips, offline, no ASR/LLM |
+| SOME/IP writes for climate, lights, seats | none — read-only by design |
+| answer on the screen | spoken number plus the value on the iDrive screen |
+
+The four `answer` phrases come from `tools/gen_answers.py` and the 24 `status`
+clips (labels, digits, minus/dot, units, "no data") from
+`tools/gen_status_speech.py`. Both use Microsoft Edge online neural TTS once,
+then embed 16 kHz mono PCM for this project's own private, non-commercial use;
+the head unit itself never needs a network connection or a speech engine.
 
 ## Build
 
@@ -106,7 +151,7 @@ An application reaches the head unit in one of three forms. `FORM` in the
 | --- | --- | --- | --- |
 | `module` (the default) | code that is not GPL or LGPL: NBT Manager's `nbt-runner` loads it into its own process | `make module`, `build/nbt-voice-ai.so` | bridge 1.7, `runner` |
 | `guest` | GPL or LGPL code, even one file: `nbt-runner` starts it as its child process | `make guest`, `build/nbt-voice-ai.guest` | bridge 1.7, `runner` |
-| `native` | a program that needs the car's own libraries, other processes or sockets, without the runner: NBT Manager starts it itself | `make native native-check`, `build/nbt-voice-ai-native` | bridge 1.5, no `runner` |
+| `native` | a program that needs the car's own libraries, other processes or sockets, without the runner: NBT Manager starts it itself | `make native native-check`, `build/nbt-voice-ai-native` | bridge 1.19, no `runner` |
 
 For another form than `module`: set `FORM` in the `Makefile` and the last two
 lines of `.github/workflows/release.yml`; for `native`, also move

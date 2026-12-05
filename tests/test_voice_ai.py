@@ -43,6 +43,16 @@ def ptt(state):
                         0x15, 0x02, 0x512, 0, 0, 1, 0) + bytes([state]))
 
 
+def cds_dir(root, values):
+    """NBT_CDS_DIR: one '<sequence> <value>' line per iDrive car-data name.
+    Values are iDrive's own JSON text (docs/app-bridge.md, component 6)."""
+    path = Path(root) / "cds"
+    path.mkdir(parents=True, exist_ok=True)
+    for name, value in values.items():
+        (path / ("nbt-bridge1-cds-" + name)).write_text("1 " + value + "\n", encoding="ascii")
+    return str(path)
+
+
 def xvfb():
     r, w = os.pipe()
     proc = subprocess.Popen(
@@ -189,7 +199,7 @@ class UserLaunchTest(unittest.TestCase):
         app = self.start(caps="show,most",
                          extra_env={"NBT_MOST_FD": str(most_app.fileno())},
                          extra_fds=(most_app.fileno(),),
-                         watch_fkt="512")
+                         watch_fkt="512", mode="answer")
         most_host.send(ptt(1))
         app.wait(r"MATCH KEY inst=02 fkt=512", timeout=3)
         app.wait(r"VOICE DOWN", timeout=3)
@@ -206,7 +216,7 @@ class UserLaunchTest(unittest.TestCase):
         app = self.start(caps="show,most",
                          extra_env={"NBT_MOST_FD": str(most_app.fileno())},
                          extra_fds=(most_app.fileno(),),
-                         watch_fkt="512")
+                         watch_fkt="512", mode="answer")
         most_host.send(ptt(1))
         app.wait(r"LISTENING", timeout=3)
         time.sleep(0.8)
@@ -227,7 +237,7 @@ class UserLaunchTest(unittest.TestCase):
                          extra_env={"NBT_MOST_FD": str(most_app.fileno()),
                                     "NBT_MIC_FD": str(mic_app.fileno())},
                          extra_fds=(most_app.fileno(), mic_app.fileno()),
-                         watch_fkt="512")
+                         watch_fkt="512", mode="answer")
         most_host.send(ptt(1))
         app.wait(r"LISTENING", timeout=3)
         wave = [6000 if (i // 40) % 2 else -6000 for i in range(2048)]
@@ -255,6 +265,89 @@ class UserLaunchTest(unittest.TestCase):
         app.wait(r"VOICE LONG PRESS: AI TRIGGER", timeout=3)
         self.assertEqual(app.stop(), 0, app.seen[-20:])
         self.assertFalse(any("ANSWER " in line for line in app.seen), app.seen[-20:])
+
+    def _voice_press(self, app, most_host):
+        most_host.send(ptt(1))
+        app.wait(r"VOICE DOWN", timeout=3)
+        time.sleep(0.8)
+        most_host.send(ptt(0))
+        app.wait(r"VOICE LONG PRESS: AI TRIGGER", timeout=3)
+
+    def test_status_reports_numbers_actually_read_from_car_data(self):
+        """ID7-style grounded query: the spoken number is the one iDrive
+        published, shown on screen and in the log. No mixer on the desktop,
+        so `spoken=no`, but the value and the clip sequence are the same."""
+        cds = cds_dir(self.tmp, {
+            "driving.odometer": '{"odometer":83150}',
+            "sensors.fuel": '{"fuel":{"range":431,"reserve":0,"tanklevel":65}}',
+            "sensors.temperatureExterior": '{"temperatureExterior":18.5}',
+            "sensors.temperatureInterior": '{"temperatureInterior":22.0}',
+            "climate.driverSettings": '{"driverSettings":{"desiredTemperature":21.5}}',
+            "driving.speedActual": '{"speedActual":63}',
+        })
+        most_app, most_host = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.addCleanup(most_app.close)
+        self.addCleanup(most_host.close)
+        app = self.start(caps="show,most,car-data",
+                         extra_env={"NBT_MOST_FD": str(most_app.fileno()),
+                                    "NBT_CDS_DIR": cds},
+                         extra_fds=(most_app.fileno(),), watch_fkt="512")
+        self._voice_press(app, most_host)
+        # build_report() logs all six CAR-DATA lines first, then the main loop
+        # emits STATUS lines one item per frame. wait() consumes in order.
+        app.wait(r"CAR-DATA 1/6 name=driving.odometer .*have=yes number=83150", timeout=5)
+        app.wait(r"CAR-DATA 2/6 name=sensors.fuel .*have=yes number=431", timeout=5)
+        app.wait(r"CAR-DATA report items=6/6", timeout=5)
+        app.wait(r"STATUS 1/6 name=driving.odometer value=83150 .*screen=ODO 83150", timeout=5)
+        app.wait(r"STATUS 3/6 name=sensors.temperatureExterior value=18.5 .*screen=EXT 18.5",
+                 timeout=5)
+        app.wait(r"STATUS 5/6 name=climate.driverSettings value=21.5 .*screen=AC 21.5",
+                 timeout=5)
+        app.wait(r"CAR-DATA report complete items=6/6", timeout=5)
+        self.assertEqual(app.stop(), 0, app.seen[-30:])
+
+    def test_status_never_invents_a_value(self):
+        """Anti-hallucination: a missing file, a JSON without the expected
+        key, and a non-numeric value must all be reported as 'no data'. The
+        number that appears in an unrelated field is never spoken."""
+        cds = cds_dir(self.tmp, {
+            "driving.odometer": '{"someOtherKey":99999}',
+            "sensors.fuel": '{"fuel":{"range":"n/a"}}',
+            "sensors.temperatureExterior": '{"temperatureExterior":-3.5}',
+            # temperatureInterior, climate.driverSettings, speedActual: no file
+        })
+        most_app, most_host = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.addCleanup(most_app.close)
+        self.addCleanup(most_host.close)
+        app = self.start(caps="show,most,car-data",
+                         extra_env={"NBT_MOST_FD": str(most_app.fileno()),
+                                    "NBT_CDS_DIR": cds},
+                         extra_fds=(most_app.fileno(),), watch_fkt="512")
+        self._voice_press(app, most_host)
+        app.wait(r"CAR-DATA 1/6 name=driving.odometer .*have=no number=-", timeout=5)
+        app.wait(r"STATUS 1/6 .*value=no data .*screen=ODO NO DATA", timeout=5)
+        app.wait(r"STATUS 2/6 name=sensors.fuel .*value=no data .*screen=RANGE NO DATA", timeout=5)
+        app.wait(r"STATUS 3/6 .*value=-3.5 .*screen=EXT -3.5", timeout=5)
+        app.wait(r"CAR-DATA report complete items=1/6", timeout=5)
+        self.assertEqual(app.stop(), 0, app.seen[-30:])
+        self.assertFalse(any("number=99999" in line or "screen=ODO 99999" in line
+                             for line in app.seen), app.seen[-30:])
+
+    def test_status_without_car_data_capability_says_so(self):
+        """No NBT_CDS_DIR (capability not granted): one 'unavailable' clip,
+        no per-property STATUS lines and no invented numbers."""
+        most_app, most_host = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.addCleanup(most_app.close)
+        self.addCleanup(most_host.close)
+        app = self.start(caps="show,most",
+                         extra_env={"NBT_MOST_FD": str(most_app.fileno())},
+                         extra_fds=(most_app.fileno(),), watch_fkt="512")
+        self._voice_press(app, most_host)
+        app.wait(r"CAR-DATA report: capability not granted, no values invented", timeout=5)
+        app.wait(r"STATUS car-data capability unavailable .*screen=NO CAR-DATA CAP", timeout=5)
+        app.wait(r"CAR-DATA report complete items=0/6", timeout=5)
+        self.assertEqual(app.stop(), 0, app.seen[-30:])
+        self.assertFalse(any("STATUS 1/6" in line for line in app.seen), app.seen[-30:])
 
 
 class PackageTest(unittest.TestCase):
@@ -297,8 +390,12 @@ class PackageTest(unittest.TestCase):
             if FORM == "native":
                 self.assertIn("bridge=1.19\n", out)
                 self.assertIn("bridge-uses=show,most,mic\n", out)
-                self.assertIn("bridge-optional=status,live-settings,hold,controller\n", out)
+                self.assertIn("bridge-optional=status,live-settings,hold,controller,car-data\n", out)
                 self.assertIn("bridge-most=rx:15.*.*\n", out)
+                self.assertIn("bridge-cds=driving.odometer,sensors.fuel,"
+                              "sensors.temperatureExterior,sensors.temperatureInterior,"
+                              "climate.driverSettings,driving.speedActual\n", out)
+                self.assertIn("setting=mode|Mode|status|status,answer,loopback,probe\n", out)
             else:
                 self.assertIn("bridge=1.7\n", out)
                 self.assertIn("bridge-uses=show,controller,runner\n", out)

@@ -2,6 +2,10 @@
 # Voice AI for NBT Manager. Native form: no runner, so the bridge version is
 # the provider's, not the module's 1.7. `mic` needs bridge 1.16 and `show` or
 # `hold`; `most` needs a signed rx policy; both are native-capable.
+# `car-data` (bridge 1.6) is a READ-ONLY, signed allow-list: NBT Manager only
+# subscribes to the six names below, and the app only reads those. There is no
+# MOST tx, no diagnostics control and no SOME/IP write, so the app cannot send
+# commands to the car.
 --app
 voice-ai
 --compat
@@ -11,24 +15,36 @@ nbt_6.5_armv7
 --bridge-uses
 show,most,mic
 --bridge-optional
-status,live-settings,hold,controller
-# Steering wheel buttons are FBlock 15; NBT-AAD already subscribes rx:15.*.*.
+status,live-settings,hold,controller,car-data
+# Steering wheel buttons are FBlock 15; NBT-AAD already subscribes rx:15.*.*
+# (receive only: the app listens to the voice button, it never writes MOST).
 --bridge-most
 rx:15.*.*
+# The signed read-only car-data allow-list (1-16 dotted names).
+--bridge-cds
+driving.odometer,sensors.fuel,sensors.temperatureExterior,sensors.temperatureInterior,climate.driverSettings,driving.speedActual
 # Settings: key|Label|default|choices, at most 12.
 --setting
 debug_log|Debug log|off|off,on
 --setting
 watch_fkt|Watch function|512|512,off,c01,c02,c03,c05
 --setting
-mode|Mode|answer|answer,loopback,probe
+mode|Mode|status|status,answer,loopback,probe
 # What the phone app shows before an install.
 --property
 Licence|MPL-2.0
 --text
-Voice AI: long-press the steering wheel voice button, then speak.
+Voice AI: long-press the steering wheel voice button to hear a car status report.
 --text
-The app answers out loud; no network and no account are needed.
+It speaks odometer, range, temperatures, climate setting and speed.
+--text
+Only values the car published are spoken. A missing value is reported as such, never invented.
+--text
+Read-only: no climate, light or seat commands, no MOST tx, no diagnostics writes.
+--text
+No network, no account, no API key, no speech recognition.
+--text
+Set Mode to 'answer' for the offline phrase demo, or 'loopback'/'probe' for mic and MOST probes.
 --text=
 --text
 Source, licences and notices: https://github.com/NBTFoundry/nf-voice-ai

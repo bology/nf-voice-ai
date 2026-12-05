@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
 # The native form keeps its declaration in package.args: bridge 1.19 with
-# show, most and mic. This file is read after it and intentionally adds
-# nothing; leaving it present keeps the template's Makefile unchanged.
+# show, most, mic and the read-only car-data allow-list. This file is read
+# after it and intentionally adds nothing; leaving it present keeps the
+# template's Makefile unchanged.
