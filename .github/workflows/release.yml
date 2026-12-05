@@ -50,5 +50,5 @@ jobs:
     secrets: inherit
     with:
       sdk-ref: ${{ needs.pins.outputs.sdk }}
-      build: make -j"$(nproc)" module
-      payload: build/nbt-voice-ai.so
+      build: make -j"$(nproc)" native native-check
+      payload: build/nbt-voice-ai-native
