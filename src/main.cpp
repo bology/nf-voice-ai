@@ -5,6 +5,7 @@
  * speakers, which proves the mic and audio paths before any AI is added.
  * Nothing runs before main(); C++11, no exceptions, no RTTI. */
 #include <poll.h>
+#include <sys/socket.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
