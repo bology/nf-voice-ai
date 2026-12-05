@@ -30,6 +30,14 @@ const uint32_t kFrameMs = 16;
 const int kPanelWidth = 1280, kPanelHeight = 480;
 const size_t kRingSamples = 32768u;  // 2 s of 16 kHz mono, power of two
 const size_t kRingMask = kRingSamples - 1u;
+/* Steering-wheel voice (PTT) button, from the NBT-AAD decoder:
+ * MOST FBlock 0x15, instance 0x02, fkt 0x512, Status (op 0x0C), one byte:
+ * 1 pressed, 0 released, 3 cancelled. The HMI treats >=750 ms as a long press. */
+const uint8_t kMflFblock = 0x15;
+const uint8_t kMflVoiceInst = 0x02;
+const uint16_t kFktVoice = 0x0512;
+const uint8_t kMostStatus = 0x0c;
+const uint64_t kLongPressMs = 750;
 
 struct MonoRing {
   int16_t data[kRingSamples];
@@ -47,6 +55,8 @@ struct Input {
   unsigned seen_fkt;
   unsigned audio_rate;
   int most_fd;
+  bool ptt_down;
+  uint64_t ptt_down_ms;
 };
 
 void ring_write(MonoRing* ring, const int16_t* samples, size_t count) {
@@ -123,6 +133,32 @@ void log_most(Input* in, const uint8_t* data, size_t length) {
   nbt::app::log_info("%s KEY inst=%02X fkt=%03X op=%u len=%u data=%s",
                      watched ? "MATCH" : "MOST", message.inst, message.fkt, message.op,
                      static_cast<unsigned>(message.length), bytes);
+
+  if (message.fblock == kMflFblock && message.inst == kMflVoiceInst &&
+      message.fkt == kFktVoice && message.op == kMostStatus && message.length >= 1) {
+    const uint8_t state = message.data[0];
+    if (state == 1) {
+      if (!in->ptt_down) {
+        in->ptt_down = true;
+        in->ptt_down_ms = in->now;
+        nbt::app::log_info("VOICE DOWN");
+      }
+    } else if (state == 0 || state == 3) {
+      if (in->ptt_down) {
+        const uint64_t held = in->now - in->ptt_down_ms;
+        if (state == 0) {
+          nbt::app::log_info("VOICE UP after %llu ms (%s)",
+                             static_cast<unsigned long long>(held),
+                             held >= kLongPressMs ? "long" : "short");
+          if (held >= kLongPressMs) nbt::app::log_info("VOICE LONG PRESS: AI TRIGGER");
+        } else {
+          nbt::app::log_info("VOICE CANCEL after %llu ms",
+                             static_cast<unsigned long long>(held));
+        }
+      }
+      in->ptt_down = false;
+    }
+  }
 }
 
 }  // namespace
@@ -142,6 +178,8 @@ int main(int argc, char** argv) {
   in.seen_fkt = 0;
   in.audio_rate = 0;
   in.most_fd = -1;
+  in.ptt_down = false;
+  in.ptt_down_ms = 0;
   apply_settings(lifecycle, &in);
 
   const bool user = lifecycle.is_user_mode();
