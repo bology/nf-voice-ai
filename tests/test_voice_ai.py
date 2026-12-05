@@ -168,6 +168,28 @@ class UserLaunchTest(unittest.TestCase):
         app.wait(r"MOST KEY inst=0C fkt=C02", timeout=3)
         self.assertEqual(app.stop(), 0, app.seen[-20:])
 
+    def test_a_long_voice_button_press_triggers_ai(self):
+        """The PTT button is 15/02 fkt 0x512; >=750 ms is the assistant key."""
+        most_app, most_host = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.addCleanup(most_app.close)
+        self.addCleanup(most_host.close)
+        app = self.start(caps="show,most",
+                         extra_env={"NBT_MOST_FD": str(most_app.fileno())},
+                         extra_fds=(most_app.fileno(),),
+                         watch_fkt="512")
+
+        def ptt(state):
+            return struct.pack("<BBBBHHBBHIIHH", 1, 3, 0, 0x0C, 0x0100, 0x0200,
+                               0x15, 0x02, 0x512, 0, 0, 1, 0) + bytes([state])
+
+        most_host.send(ptt(1))
+        app.wait(r"MATCH KEY inst=02 fkt=512", timeout=3)
+        app.wait(r"VOICE DOWN", timeout=3)
+        time.sleep(0.8)
+        most_host.send(ptt(0))
+        app.wait(r"VOICE LONG PRESS: AI TRIGGER", timeout=3)
+        self.assertEqual(app.stop(), 0, app.seen[-20:])
+
 
 class PackageTest(unittest.TestCase):
     def test_the_package_declares_its_bridge_and_settings(self):
