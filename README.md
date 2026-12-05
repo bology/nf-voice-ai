@@ -18,6 +18,34 @@ installed and launched through [NBT Manager](https://github.com/NBTFoundry/manag
 Not affiliated with or endorsed by BMW AG. BMW, iDrive and NBT are trademarks
 of BMW AG.
 
+## What it does
+
+Long-press the steering-wheel voice button (about 0.75 s), speak, then
+release. The app records the car's microphone and answers with a short spoken
+Chinese phrase through the manager's voice prompts; the answer also appears on
+the screen and in the app log. Short presses stay with iDrive's own voice
+control.
+
+**This milestone has no speech recognition.** Which phrase plays is chosen
+from how much was said (silence asks you to repeat). It is an offline,
+end-to-end check of the button, microphone, mixer and screen: no network, no
+account and no API key are involved. Understanding what was said and talking
+to a real assistant is the next milestone.
+
+`Mode` in the app's settings:
+
+| Mode | Behaviour |
+| --- | --- |
+| `answer` (default) | the round trip above |
+| `loopback` | the car microphone plays straight to the speakers |
+| `probe` | only logs MOST button messages |
+
+The four phrases are generated once by `tools/gen_answers.py` with Microsoft
+Edge online neural TTS, then embedded as 16 kHz PCM for this project's own
+private, non-commercial use. The car plays them through `nbt::app::MixPrompts`
+(no extra capability); on a desktop without a mixer, the answer is on the
+screen and in the log instead.
+
 ## Build
 
 Coding agents: [AGENTS.md](AGENTS.md).

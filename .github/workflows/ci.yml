@@ -81,3 +81,9 @@ jobs:
       - run: make -C app -j"$(nproc)" native native-check
       # legal/NOTICE.txt is current (it carries the toolchain's notices).
       - run: make -C app notice-check
+      # The cross-built payload is also the input to a signed .nbt package.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voice-ai-native
+          path: app/build/nbt-voice-ai-native
+          if-no-files-found: error

@@ -20,11 +20,15 @@ rx:15.*.*
 debug_log|Debug log|off|off,on
 --setting
 watch_fkt|Watch function|512|512,off,c01,c02,c03,c05
+--setting
+mode|Mode|answer|answer,loopback,probe
 # What the phone app shows before an install.
 --property
 Licence|MPL-2.0
 --text
-Voice AI: press the steering wheel voice button to talk.
+Voice AI: long-press the steering wheel voice button, then speak.
+--text
+The app answers out loud; no network and no account are needed.
 --text=
 --text
 Source, licences and notices: https://github.com/NBTFoundry/nf-voice-ai

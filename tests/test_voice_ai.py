@@ -30,6 +30,19 @@ def controller_state(sequence, keys=0, rotation=0):
     return struct.pack("<BBBBIIi", 0x43, 1, 1, 0, sequence, keys, rotation)
 
 
+def mic_frame(samples, sequence=1, rate=16000):
+    """One car-microphone datagram: the 12-byte header of mic_wire.h, then
+    mono S16LE samples at 16 kHz."""
+    return (struct.pack("<BBHHI", 1, 0, rate, len(samples), sequence) +
+            struct.pack("<%dh" % len(samples), *samples))
+
+
+def ptt(state):
+    """The steering-wheel voice button, 15/02 fkt 0x512, Status, one byte."""
+    return (struct.pack("<BBBBHHBBHIIHH", 1, 3, 0, 0x0C, 0x0100, 0x0200,
+                        0x15, 0x02, 0x512, 0, 0, 1, 0) + bytes([state]))
+
+
 def xvfb():
     r, w = os.pipe()
     proc = subprocess.Popen(
@@ -177,11 +190,6 @@ class UserLaunchTest(unittest.TestCase):
                          extra_env={"NBT_MOST_FD": str(most_app.fileno())},
                          extra_fds=(most_app.fileno(),),
                          watch_fkt="512")
-
-        def ptt(state):
-            return struct.pack("<BBBBHHBBHIIHH", 1, 3, 0, 0x0C, 0x0100, 0x0200,
-                               0x15, 0x02, 0x512, 0, 0, 1, 0) + bytes([state])
-
         most_host.send(ptt(1))
         app.wait(r"MATCH KEY inst=02 fkt=512", timeout=3)
         app.wait(r"VOICE DOWN", timeout=3)
@@ -189,6 +197,64 @@ class UserLaunchTest(unittest.TestCase):
         most_host.send(ptt(0))
         app.wait(r"VOICE LONG PRESS: AI TRIGGER", timeout=3)
         self.assertEqual(app.stop(), 0, app.seen[-20:])
+
+    def test_a_long_press_in_silence_asks_to_repeat(self):
+        """With no microphone samples the assistant answers 'pardon'."""
+        most_app, most_host = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.addCleanup(most_app.close)
+        self.addCleanup(most_host.close)
+        app = self.start(caps="show,most",
+                         extra_env={"NBT_MOST_FD": str(most_app.fileno())},
+                         extra_fds=(most_app.fileno(),),
+                         watch_fkt="512")
+        most_host.send(ptt(1))
+        app.wait(r"LISTENING", timeout=3)
+        time.sleep(0.8)
+        most_host.send(ptt(0))
+        app.wait(r"ANSWER id=0 key=pardon", timeout=5)
+        self.assertEqual(app.stop(), 0, app.seen[-20:])
+
+    def test_a_long_press_with_speech_picks_an_answer(self):
+        """Spoken audio recorded while the button is held selects an answer;
+        without a mixer the answer is on the screen and in the log only."""
+        most_app, most_host = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        mic_app, mic_host = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.addCleanup(most_app.close)
+        self.addCleanup(most_host.close)
+        self.addCleanup(mic_app.close)
+        self.addCleanup(mic_host.close)
+        app = self.start(caps="show,most,mic",
+                         extra_env={"NBT_MOST_FD": str(most_app.fileno()),
+                                    "NBT_MIC_FD": str(mic_app.fileno())},
+                         extra_fds=(most_app.fileno(), mic_app.fileno()),
+                         watch_fkt="512")
+        most_host.send(ptt(1))
+        app.wait(r"LISTENING", timeout=3)
+        wave = [6000 if (i // 40) % 2 else -6000 for i in range(2048)]
+        for sequence in range(1, 6):
+            mic_host.send(mic_frame(wave, sequence))
+        time.sleep(0.8)
+        most_host.send(ptt(0))
+        app.wait(r"VOICE level=", timeout=5)
+        app.wait(r"ANSWER id=[123] key=", timeout=5)
+        self.assertEqual(app.stop(), 0, app.seen[-20:])
+
+    def test_probe_mode_still_only_logs_keys(self):
+        """The original probe behaviour is available as a setting."""
+        most_app, most_host = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.addCleanup(most_app.close)
+        self.addCleanup(most_host.close)
+        app = self.start(caps="show,most",
+                         extra_env={"NBT_MOST_FD": str(most_app.fileno())},
+                         extra_fds=(most_app.fileno(),),
+                         watch_fkt="512", mode="probe")
+        most_host.send(ptt(1))
+        app.wait(r"VOICE DOWN", timeout=3)
+        time.sleep(0.8)
+        most_host.send(ptt(0))
+        app.wait(r"VOICE LONG PRESS: AI TRIGGER", timeout=3)
+        self.assertEqual(app.stop(), 0, app.seen[-20:])
+        self.assertFalse(any("ANSWER " in line for line in app.seen), app.seen[-20:])
 
 
 class PackageTest(unittest.TestCase):
